@@ -6,6 +6,8 @@ the repo is the source of truth.
 
 ## Pages
 
+- [BB1 agent manual](AGENT)
+- [BB1 HTTP API](API)
 - [Build record](BUILD_RECORD)
 - [Calibration and Reading the Logs](CALIBRATION_AND_LOGS)
 - [Change Log](CHANGELOG)

@@ -117,6 +117,10 @@ How to read it:
 
 Add `--plot` to see pitch, accel-only and rate over time in a chart.
 
+### Finding runs
+
+With 150+ logs, look them up instead of opening them: `tools/runs_db.py build` puts all our data in `logs/runs.sqlite`: one row per log (gains, duration, time armed and driving, how it ended), every telemetry row, every disarm, drive step, gains version, flash and `bb1.py` command, and `tools/runs_db.py query "SELECT ..."` answers questions like "every wood run at ki 100 longer than 5 min". Every recorder adds its log there as it saves. To look at runs, plot them or download them (JSON for agents, or a web page): `tools/logs.py`. The CSVs stay the backup; the catalog is rebuilt from them. Columns and examples: `docs/TOOLS.md`, "runs_db.py".
+
 ### Our runs
 
 | File (in `logs/`) | What | Result |
@@ -178,6 +182,8 @@ Since step 4 the top lines come from `log_meta.h`:
 # records,2400,lost,0
 ```
 
+`logger.py` and `handheld.py` add `# gains_vN,...` (one per gains version used), `# surface,...`, `# note,...`, `# recorded_at,...` and `# records,...`. `drive_test.py` also adds one `# step,name,speed,turn,from_tick,to_tick` line per step (what was asked, and when) and `# drive_test,<test>,<how it ended>`; `dataset.py` turns the step lines into a `step` column.
+
 `log_format` goes up whenever the columns change. Files whose firmware says `MOCK` came from the offline mock: made-up data, keep them out of any analysis or training set.
 
 ### Columns
@@ -188,7 +194,7 @@ Since step 4 the top lines come from `log_meta.h`:
 | `t_us` | microseconds | when the tick started (since boot). Consecutive ticks are 5000 apart. |
 | `work_us` | microseconds | how long the tick's work took (budget 5000) |
 | `mode` | code | 0 boot, 1 calibrating, 2 disarmed (motors off), 3 motor test running, 4 armed (balancing), 5 fallen (motors off until you arm or disarm again) |
-| `flag_bits` | bits | 1 = IMU read failed this tick, 2 = the previous tick overran 5 ms, 4 = no successful gyro calibration yet (the robot was moving at startup; `pitch_rate` still includes the bias, and BB1 retries every 3 s), 8 = armed and the PID output hit the PWM cap (saturated). Usually 0. |
+| `flag_bits` | bits | 1 = IMU read failed this tick, 2 = the previous tick overran 5 ms, 4 = no successful gyro calibration yet (the robot was moving at startup; `pitch_rate` still includes the bias, and BB1 retries every 3 s), 8 = armed and the PID output hit the PWM cap (saturated), 16 = a drive command ran out or was stopped and BB1 is ramping to a stop (log format 9), 32 = encoder fault: one wheel read near 0 while the other spun for 0.3 s, heading hold off until the next arm (2026-10-25), 64 = the angle I term is being drained after a drive (`irelax`, 2026-10-26; same log format, the bit was unused before). Usually 0. |
 | `ax_raw` `ay_raw` `az_raw` | counts | accelerometer exactly as the chip sent it. g = raw / 16384 |
 | `temp_raw` | counts | chip temperature. deg C = raw / 340 + 36.53 |
 | `gx_raw` `gy_raw` `gz_raw` | counts | gyro exactly as sent, **bias not removed**. deg/s = raw / 65.5 - bias |
@@ -196,15 +202,20 @@ Since step 4 the top lines come from `log_meta.h`:
 | `pitch_rate` | deg/s | gyro X, bias removed, forward + |
 | `accel_pitch` | deg | accelerometer-only pitch |
 | `enc_l` `enc_r` | counts | encoder counts since boot, forward +. 520 per wheel turn (assumed) |
-| `speed_l` `speed_r` | counts/s | wheel speed over the last 10 ticks (50 ms), forward + |
+| `speed_l` `speed_r` | counts/s | wheel speed over the last 10 ticks (50 ms), forward +. **Logs before format 10 (before 2026-10-26) read 3.3x low**: the `constrain()` macro called the speed update 3 times a tick, so they are counts over the last 3 ticks x 20. Multiply by 10/3 for counts/s (`dataset.py` does), or use the `enc_l`/`enc_r` differences |
 | `pwm_l` `pwm_r` | -255..255 | what was sent to each motor this tick, forward +. 0 = motor off. This is the robot's "action" for training. |
 | `setpoint` | deg | the balance trim in use (step 6) |
 | `p_term` `i_term` `d_term` | PWM | the PID's three parts this tick (0 when disarmed). pwm = p + i + d (+ deadband), clamped to the cap |
 | `gains_ver` | count | which gains were in use; the `# gains_ver,...,kp,...` line at the top gives the values at the time of saving; `handheld.py` files also have a `# gains_vN,...` line for every version used during the run. Goes up on every change. |
-| `reason` | code | why it last disarmed or refused to arm: 0 none, 1 you, 2 fell, 3 IMU, 4 lost the page (heartbeat), 5 loop late, 6 not upright, 7 not calibrated, 8 motor test running, 9 calibrating, 10 page hidden, 11 arm time finished, 12 picked up, 13 battery low (under 6.6 V with a sense reading; log format 4, codes 12 and 13 added later) |
+| `reason` | code | why it last disarmed or refused to arm: 0 none, 1 you, 2 fell, 3 IMU, 4 lost the page (heartbeat), 5 loop late, 6 not upright, 7 not calibrated, 8 motor test running, 9 calibrating, 10 page hidden, 11 arm time finished, 12 picked up, 13 battery low (under 6.6 V with a sense reading), 14 firmware update running (arm refused, ota.h) (log format 4; codes 12-14 added later) |
 | `web_age_ms` | ms | time since the page last asked for `/state` (10 ms steps, 2550 = 2.55 s or more). Normally 0 to about 100. Big values show Wi-Fi stalls; over 1000 while armed from the page = heartbeat disarm (log format 5) |
 | `batt_v` | V | battery voltage, **whole pack** (2S LiPo; the pages show it per cell), from the D153C's `ADC` pin (battery / 11) on GP26, read on core 0 every 100 ms, 16 samples averaged and smoothed (`battery.h`). 0 = no wire or the D153C switch off. Sags while the motors push. (log format 6, 2026-10-24) |
 | `auto_state` | - | what auto-arm is doing (`auto_arm.h`): 0 off (auto 0), 1 off (stopped, waits for ARM), 2 off (fell too often), 3 no IMU (log format 7: waiting for calibration), 4 waiting for upright, 5 holding (counting to 1 s), 6 balancing. (log format 7, 2026-10-24; format 8 changed what 3 means) |
+| `drive_speed` | wheel turns/s | the **operator's drive command** in force this tick (`POST /drive`, the Drive pad, serial `drive`): forward +, 0 when none or once it ran out. Steps of 0.01. What BB1 actually aims for ramps toward this (`# drive_accel` in the header). This is the action a model would learn to copy (log format 9, 2026-10-25) |
+| `drive_turn` | turns/s | the operator's turn command: left-minus-right wheel difference, right turn +. Same rules as `drive_speed` (log format 9) |
+| `drive_speed_now` | turns/s | the ramped speed target BB1 really aims for this tick (follows `drive_speed` at `# drive_accel`). The controller's own state, for training (log format 11, 2026-10-26) |
+| `drive_turn_now` | turns/s | the ramped turn target (log format 11) |
+| `speed_pwm` | PWM | what the wheel speed loop added to both wheels this tick (`smode 1`; always 0 in `smode 0`). Not in `p_term`/`i_term`/`d_term`; `pwm_l`/`pwm_r` include it (log format 11) |
 
 Raw values are kept on purpose: a better filter, or a model, can be re-run on them later. Step 5 added the six wheel columns (log format 2), step 6 the five controller columns (log format 3); later steps add the speed loop and drive commands at the end.
 
